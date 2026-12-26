@@ -1,24 +1,33 @@
-
 --[[
-    SETTINGHUB v1.0
+    SETTINGHUB v1.1
     Snow White Edition
-    Roblox Delta Android
-    Standalone UI Preview
-    Does not modify Roblox CoreGui controls.
+    Standalone mobile HUD editor / preview.
+
+    IMPORTANT:
+    - This is a visual preview only.
+    - It does NOT move or modify Roblox's real JumpButton or joystick.
+    - It does not access CoreGui or change game controls.
 ]]
 
 local Players = game:GetService("Players")
-local UIS = game:GetService("UserInputService")
+local UserInputService = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
 local HttpService = game:GetService("HttpService")
 
-local Player = Players.LocalPlayer
+local player = Players.LocalPlayer
+if not player then
+    warn("SettingHub: LocalPlayer is unavailable.")
+    return
+end
 
+local playerGui = player:WaitForChild("PlayerGui")
 local CONFIG_FILE = "SettingHub_Config.json"
 
--- =========================================
--- CONFIGURATION
--- =========================================
+-- Remove an older copy.
+local oldGui = playerGui:FindFirstChild("SettingHub")
+if oldGui then
+    oldGui:Destroy()
+end
 
 local Theme = {
     Background = Color3.fromRGB(17, 19, 24),
@@ -28,20 +37,12 @@ local Theme = {
     Gray = Color3.fromRGB(160, 165, 175),
     Accent = Color3.fromRGB(220, 225, 235),
     Black = Color3.fromRGB(15, 16, 20),
+    Green = Color3.fromRGB(130, 210, 160),
 }
 
 local Default = {
-    Jump = {
-        X = 0.83,
-        Y = 0.72,
-        Size = 68,
-    },
-
-    Joystick = {
-        X = 0.20,
-        Y = 0.72,
-        Size = 92,
-    }
+    Jump = { X = 0.83, Y = 0.72, Size = 68 },
+    Joystick = { X = 0.20, Y = 0.72, Size = 92 },
 }
 
 local State = {
@@ -60,141 +61,126 @@ local Layout = {
 
 local UndoStack = {}
 local RedoStack = {}
+local MAX_HISTORY = 30
 
--- =========================================
--- SAFE GUI PARENT
--- =========================================
-
-local function getParent()
-    if typeof(gethui) == "function" then
-        local success, result = pcall(gethui)
-
-        if success and result then
-            return result
-        end
+local function create(className, properties, parent)
+    local object = Instance.new(className)
+    for key, value in pairs(properties or {}) do
+        object[key] = value
     end
-
-    return game:GetService("CoreGui")
+    object.Parent = parent
+    return object
 end
 
-local GUI_PARENT = getParent()
-
-pcall(function()
-    local old = GUI_PARENT:FindFirstChild("SettingHub")
-
-    if old then
-        old:Destroy()
-    end
-end)
-
--- =========================================
--- GUI CREATION
--- =========================================
-
-local Screen = Instance.new("ScreenGui")
-Screen.Name = "SettingHub"
-Screen.ResetOnSpawn = false
-Screen.IgnoreGuiInset = true
-Screen.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-
-local success = pcall(function()
-    Screen.Parent = GUI_PARENT
-end)
-
-if not success then
-    Screen.Parent = Player:WaitForChild("PlayerGui")
+local function addCorner(object, radius)
+    create("UICorner", {
+        CornerRadius = UDim.new(0, radius or 10),
+    }, object)
 end
 
-local function Create(class, props, parent)
-    local obj = Instance.new(class)
-
-    for key, value in pairs(props or {}) do
-        obj[key] = value
-    end
-
-    obj.Parent = parent
-
-    return obj
-end
-
-local function Corner(obj, radius)
-    Create("UICorner", {
-        CornerRadius = UDim.new(0, radius or 10)
-    }, obj)
-end
-
-local function Stroke(obj, color, thickness)
-    Create("UIStroke", {
+local function addStroke(object, color, thickness)
+    create("UIStroke", {
         Color = color or Theme.Gray,
         Thickness = thickness or 1,
-        Transparency = 0.55,
-    }, obj)
+        Transparency = 0.5,
+    }, object)
 end
 
-local function Label(parent, text, size, position)
-    return Create("TextLabel", {
+local function makeLabel(parent, text, size, position, height)
+    return create("TextLabel", {
         BackgroundTransparency = 1,
         Text = text,
         TextColor3 = Theme.White,
         TextSize = size or 13,
         Font = Enum.Font.GothamMedium,
         Position = position or UDim2.new(),
-        Size = UDim2.new(1, 0, 0, 24),
+        Size = UDim2.new(1, 0, 0, height or 24),
         TextXAlignment = Enum.TextXAlignment.Left,
+        TextYAlignment = Enum.TextYAlignment.Center,
     }, parent)
 end
 
-local function Button(parent, text, callback)
-    local button = Create("TextButton", {
-        BackgroundColor3 = Theme.Secondary,
-        Text = text,
-        TextColor3 = Theme.White,
-        TextSize = 12,
-        Font = Enum.Font.GothamBold,
-        AutoButtonColor = true,
-        Size = UDim2.new(1, 0, 0, 36),
-    }, parent)
-
-    Corner(button, 9)
-    Stroke(button)
-
-    button.Activated:Connect(callback)
-
-    return button
+local function snapshot()
+    return {
+        Jump = table.clone(Layout.Jump),
+        Joystick = table.clone(Layout.Joystick),
+    }
 end
 
--- =========================================
--- MAIN WINDOW
--- =========================================
+local function restore(data)
+    Layout = {
+        Jump = table.clone(data.Jump),
+        Joystick = table.clone(data.Joystick),
+    }
+end
+
+local function saveHistory()
+    table.insert(UndoStack, snapshot())
+    if #UndoStack > MAX_HISTORY then
+        table.remove(UndoStack, 1)
+    end
+    table.clear(RedoStack)
+end
+
+local function undo()
+    if #UndoStack == 0 then
+        return false
+    end
+    table.insert(RedoStack, snapshot())
+    restore(table.remove(UndoStack))
+    return true
+end
+
+local function redo()
+    if #RedoStack == 0 then
+        return false
+    end
+    table.insert(UndoStack, snapshot())
+    restore(table.remove(RedoStack))
+    return true
+end
+
+local Screen = create("ScreenGui", {
+    Name = "SettingHub",
+    ResetOnSpawn = false,
+    IgnoreGuiInset = true,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+    DisplayOrder = 50,
+}, playerGui)
+
+-- Snow is created first so it stays behind the editor.
+local SnowLayer = create("Frame", {
+    Name = "SnowLayer",
+    BackgroundTransparency = 1,
+    Size = UDim2.fromScale(1, 1),
+    ClipsDescendants = true,
+    ZIndex = 1,
+}, Screen)
 
 local camera = workspace.CurrentCamera
 local viewport = camera and camera.ViewportSize or Vector2.new(720, 1280)
+local windowWidth = math.max(280, math.min(370, viewport.X - 24))
+local windowHeight = math.max(390, math.min(590, viewport.Y - 40))
 
-local windowWidth = math.min(370, viewport.X - 24)
-local windowHeight = math.min(590, viewport.Y - 50)
-
-local Main = Create("Frame", {
+local Main = create("Frame", {
     Name = "Main",
     BackgroundColor3 = Theme.Background,
     Size = UDim2.fromOffset(windowWidth, windowHeight),
-    Position = UDim2.new(0.5, -windowWidth/2, 0.5, -windowHeight/2),
+    Position = UDim2.new(0.5, -windowWidth / 2, 0.5, -windowHeight / 2),
+    ZIndex = 5,
 }, Screen)
+addCorner(Main, 15)
+addStroke(Main, Theme.Accent, 1.4)
 
-Corner(Main, 15)
-Stroke(Main, Theme.Accent, 1.4)
-
--- =========================================
--- HEADER
--- =========================================
-
-local Header = Create("Frame", {
+local Header = create("Frame", {
+    Name = "Header",
     BackgroundColor3 = Theme.White,
     Size = UDim2.new(1, 0, 0, 55),
+    ZIndex = 6,
 }, Main)
+addCorner(Header, 14)
 
-Corner(Header, 14)
-
-local Title = Create("TextLabel", {
+create("TextLabel", {
     BackgroundTransparency = 1,
     Text = "SETTING HUB",
     TextColor3 = Theme.Black,
@@ -203,20 +189,22 @@ local Title = Create("TextLabel", {
     Position = UDim2.fromOffset(15, 5),
     Size = UDim2.new(0.7, 0, 0, 27),
     TextXAlignment = Enum.TextXAlignment.Left,
+    ZIndex = 7,
 }, Header)
 
-local Subtitle = Create("TextLabel", {
+create("TextLabel", {
     BackgroundTransparency = 1,
-    Text = "SNOW WHITE EDITION",
+    Text = "SNOW WHITE EDITION  •  v1.1",
     TextColor3 = Theme.Gray,
     Font = Enum.Font.Gotham,
     TextSize = 9,
     Position = UDim2.fromOffset(16, 31),
-    Size = UDim2.new(0.7, 0, 0, 14),
+    Size = UDim2.new(0.75, 0, 0, 14),
     TextXAlignment = Enum.TextXAlignment.Left,
+    ZIndex = 7,
 }, Header)
 
-local Minimize = Create("TextButton", {
+local Minimize = create("TextButton", {
     BackgroundColor3 = Theme.Black,
     Text = "—",
     TextColor3 = Theme.White,
@@ -224,57 +212,12 @@ local Minimize = Create("TextButton", {
     TextSize = 18,
     Size = UDim2.fromOffset(34, 32),
     Position = UDim2.new(1, -45, 0, 11),
+    ZIndex = 8,
 }, Header)
+addCorner(Minimize, 8)
 
-Corner(Minimize, 8)
-
--- =========================================
--- WINDOW DRAG
--- =========================================
-
-local dragging = false
-local dragStart
-local startPosition
-
-Header.InputBegan:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.Touch
-    or input.UserInputType == Enum.UserInputType.MouseButton1 then
-
-        dragging = true
-        dragStart = input.Position
-        startPosition = Main.Position
-    end
-end)
-
-UIS.InputChanged:Connect(function(input)
-    if dragging and (
-        input.UserInputType == Enum.UserInputType.Touch
-        or input.UserInputType == Enum.UserInputType.MouseMovement
-    ) then
-
-        local delta = input.Position - dragStart
-
-        Main.Position = UDim2.new(
-            startPosition.X.Scale,
-            startPosition.X.Offset + delta.X,
-            startPosition.Y.Scale,
-            startPosition.Y.Offset + delta.Y
-        )
-    end
-end)
-
-UIS.InputEnded:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.Touch
-    or input.UserInputType == Enum.UserInputType.MouseButton1 then
-        dragging = false
-    end
-end)
-
--- =========================================
--- CONTENT
--- =========================================
-
-local Content = Create("ScrollingFrame", {
+local Content = create("ScrollingFrame", {
+    Name = "Content",
     BackgroundTransparency = 1,
     Position = UDim2.fromOffset(12, 65),
     Size = UDim2.new(1, -24, 1, -77),
@@ -282,196 +225,30 @@ local Content = Create("ScrollingFrame", {
     ScrollBarImageColor3 = Theme.Gray,
     AutomaticCanvasSize = Enum.AutomaticSize.Y,
     CanvasSize = UDim2.new(),
+    BorderSizePixel = 0,
+    ZIndex = 6,
 }, Main)
 
-local List = Create("UIListLayout", {
+create("UIListLayout", {
     Padding = UDim.new(0, 9),
     SortOrder = Enum.SortOrder.LayoutOrder,
 }, Content)
 
-local function Section(text)
-    local label = Label(Content, text, 12)
-    label.Size = UDim2.new(1, 0, 0, 25)
+local function section(text)
+    local label = makeLabel(Content, text, 12, nil, 25)
     label.TextColor3 = Theme.Accent
-
+    label.Font = Enum.Font.GothamBold
     return label
 end
 
--- =========================================
--- PREVIEW
--- =========================================
-
-Section("CONTROL PREVIEW")
-
-local Preview = Create("Frame", {
-    BackgroundColor3 = Theme.Panel,
-    Size = UDim2.new(1, 0, 0, 205),
-    ClipsDescendants = true,
-}, Content)
-
-Corner(Preview, 12)
-Stroke(Preview)
-
-local PreviewTitle = Label(Preview, "MOBILE HUD SIMULATION", 10,
-    UDim2.fromOffset(12, 5))
-
-PreviewTitle.TextColor3 = Theme.Gray
-
-local function createControl(name, text, size, color)
-    local control = Create("TextButton", {
-        Name = name,
-        BackgroundColor3 = color,
-        Text = text,
-        TextColor3 = Theme.Black,
-        TextSize = 11,
-        Font = Enum.Font.GothamBold,
-        AnchorPoint = Vector2.new(0.5, 0.5),
-        Size = UDim2.fromOffset(size, size),
-    }, Preview)
-
-    Corner(control, size)
-    Stroke(control, Theme.White, 2)
-
-    return control
-end
-
-local Jump = createControl("JumpPreview", "JUMP",
-    Default.Jump.Size, Theme.White)
-
-local Joystick = createControl("JoystickPreview", "MOVE",
-    Default.Joystick.Size, Theme.Accent)
-
-local function ApplyLayout()
-    for name, data in pairs(Layout) do
-        local obj = name == "Jump" and Jump or Joystick
-
-        obj.Position = UDim2.fromScale(data.X, data.Y)
-        obj.Size = UDim2.fromOffset(data.Size, data.Size)
-    end
-end
-
-ApplyLayout()
-
--- =========================================
--- HISTORY
--- =========================================
-
-local function Snapshot()
-    return {
-        Jump = table.clone(Layout.Jump),
-        Joystick = table.clone(Layout.Joystick),
-    }
-end
-
-local function Restore(data)
-    Layout = {
-        Jump = table.clone(data.Jump),
-        Joystick = table.clone(data.Joystick),
-    }
-
-    ApplyLayout()
-end
-
-local function SaveHistory()
-    table.insert(UndoStack, Snapshot())
-
-    if #UndoStack > 30 then
-        table.remove(UndoStack, 1)
-    end
-
-    table.clear(RedoStack)
-end
-
-local function Undo()
-    if #UndoStack == 0 then return end
-
-    table.insert(RedoStack, Snapshot())
-
-    local previous = table.remove(UndoStack)
-    Restore(previous)
-end
-
-local function Redo()
-    if #RedoStack == 0 then return end
-
-    table.insert(UndoStack, Snapshot())
-
-    local nextState = table.remove(RedoStack)
-    Restore(nextState)
-end
-
--- =========================================
--- CONTROL DRAG
--- =========================================
-
-local function EnableControlDrag(obj, name)
-    local moving = false
-    local start
-    local current
-
-    obj.InputBegan:Connect(function(input)
-        if not State.Edit or State.Locked then return end
-
-        if input.UserInputType == Enum.UserInputType.Touch
-        or input.UserInputType == Enum.UserInputType.MouseButton1 then
-
-            moving = true
-            start = input.Position
-            current = obj.Position
-
-            State.Selected = name
-            SaveHistory()
-        end
-    end)
-
-    UIS.InputChanged:Connect(function(input)
-        if not moving then return end
-
-        if input.UserInputType == Enum.UserInputType.Touch
-        or input.UserInputType == Enum.UserInputType.MouseMovement then
-
-            local delta = input.Position - start
-
-            local newX = current.X.Scale +
-                delta.X / math.max(Preview.AbsoluteSize.X, 1)
-
-            local newY = current.Y.Scale +
-                delta.Y / math.max(Preview.AbsoluteSize.Y, 1)
-
-            newX = math.clamp(newX, 0.12, 0.88)
-            newY = math.clamp(newY, 0.20, 0.88)
-
-            obj.Position = UDim2.fromScale(newX, newY)
-
-            Layout[name].X = newX
-            Layout[name].Y = newY
-        end
-    end)
-
-    UIS.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.Touch
-        or input.UserInputType == Enum.UserInputType.MouseButton1 then
-            moving = false
-        end
-    end)
-end
-
-EnableControlDrag(Jump, "Jump")
-EnableControlDrag(Joystick, "Joystick")
-
--- =========================================
--- EDITOR
--- =========================================
-
-Section("EDITOR")
-
 local function makeRow()
-    local row = Create("Frame", {
+    local row = create("Frame", {
         BackgroundTransparency = 1,
         Size = UDim2.new(1, 0, 0, 38),
+        ZIndex = 6,
     }, Content)
 
-    Create("UIListLayout", {
+    create("UIListLayout", {
         FillDirection = Enum.FillDirection.Horizontal,
         Padding = UDim.new(0, 6),
         SortOrder = Enum.SortOrder.LayoutOrder,
@@ -480,336 +257,434 @@ local function makeRow()
     return row
 end
 
-local function smallButton(parent, text, callback)
-    local b = Button(parent, text, callback)
-    b.Size = UDim2.new(0.5, -3, 1, 0)
-
-    return b
+local function makeButton(parent, text, callback)
+    local button = create("TextButton", {
+        BackgroundColor3 = Theme.Secondary,
+        Text = text,
+        TextColor3 = Theme.White,
+        TextSize = 11,
+        Font = Enum.Font.GothamBold,
+        AutoButtonColor = true,
+        Size = UDim2.new(1, 0, 0, 36),
+        ZIndex = 7,
+    }, parent)
+    addCorner(button, 9)
+    addStroke(button)
+    button.Activated:Connect(callback)
+    return button
 end
 
-local row1 = makeRow()
+local function smallButton(parent, text, callback)
+    local button = makeButton(parent, text, callback)
+    button.Size = UDim2.new(0.5, -3, 1, 0)
+    return button
+end
 
-smallButton(row1, "UNDO", Undo)
-smallButton(row1, "REDO", Redo)
+-- Preview panel.
+section("CONTROL PREVIEW")
 
-local row2 = makeRow()
+local Preview = create("Frame", {
+    Name = "Preview",
+    BackgroundColor3 = Theme.Panel,
+    Size = UDim2.new(1, 0, 0, 205),
+    ClipsDescendants = true,
+    ZIndex = 6,
+}, Content)
+addCorner(Preview, 12)
+addStroke(Preview)
 
-smallButton(row2, "SELECT JUMP", function()
-    State.Selected = "Jump"
+local PreviewTitle = makeLabel(Preview, "MOBILE HUD SIMULATION", 10, UDim2.fromOffset(12, 5), 20)
+PreviewTitle.TextColor3 = Theme.Gray
+PreviewTitle.ZIndex = 8
+
+local function createControl(name, text, size, color)
+    local control = create("TextButton", {
+        Name = name,
+        BackgroundColor3 = color,
+        Text = text,
+        TextColor3 = Theme.Black,
+        TextSize = 11,
+        Font = Enum.Font.GothamBold,
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Size = UDim2.fromOffset(size, size),
+        ZIndex = 9,
+    }, Preview)
+    addCorner(control, size)
+    addStroke(control, Theme.White, 2)
+    return control
+end
+
+local Jump = createControl("JumpPreview", "JUMP", Default.Jump.Size, Theme.White)
+local Joystick = createControl("JoystickPreview", "MOVE", Default.Joystick.Size, Theme.Accent)
+
+local function applyLayout()
+    for name, data in pairs(Layout) do
+        local object = name == "Jump" and Jump or Joystick
+        object.Position = UDim2.fromScale(data.X, data.Y)
+        object.Size = UDim2.fromOffset(data.Size, data.Size)
+    end
+end
+applyLayout()
+
+-- Unified drag handling prevents the window and preview controls from
+-- independently processing the same touch.
+local activeDrag = nil
+
+local function beginDrag(kind, object, input)
+    if input.UserInputType ~= Enum.UserInputType.Touch
+        and input.UserInputType ~= Enum.UserInputType.MouseButton1 then
+        return
+    end
+
+    if kind == "control" and (not State.Edit or State.Locked) then
+        return
+    end
+
+    activeDrag = {
+        Kind = kind,
+        Object = object,
+        Input = input,
+        Start = input.Position,
+        Original = object.Position,
+    }
+
+    if kind == "control" then
+        State.Selected = object.Name == "JumpPreview" and "Jump" or "Joystick"
+        saveHistory()
+    end
+end
+
+Header.InputBegan:Connect(function(input)
+    beginDrag("window", Main, input)
 end)
 
+Jump.InputBegan:Connect(function(input)
+    beginDrag("control", Jump, input)
+end)
+
+Joystick.InputBegan:Connect(function(input)
+    beginDrag("control", Joystick, input)
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+    if not activeDrag then
+        return
+    end
+
+    local isMove = input.UserInputType == Enum.UserInputType.MouseMovement
+        or input.UserInputType == Enum.UserInputType.Touch
+
+    if not isMove then
+        return
+    end
+
+    -- Mouse movement is separate from the initial mouse button input.
+    -- Touch movement is accepted while the active touch is moving.
+    if activeDrag.Kind == "window" then
+        local delta = input.Position - activeDrag.Start
+        Main.Position = UDim2.new(
+            activeDrag.Original.X.Scale,
+            activeDrag.Original.X.Offset + delta.X,
+            activeDrag.Original.Y.Scale,
+            activeDrag.Original.Y.Offset + delta.Y
+        )
+    else
+        local delta = input.Position - activeDrag.Start
+        local width = math.max(Preview.AbsoluteSize.X, 1)
+        local height = math.max(Preview.AbsoluteSize.Y, 1)
+        local name = activeDrag.Object.Name == "JumpPreview" and "Jump" or "Joystick"
+        local original = activeDrag.Original
+
+        local x = math.clamp(original.X.Scale + delta.X / width, 0.12, 0.88)
+        local y = math.clamp(original.Y.Scale + delta.Y / height, 0.20, 0.88)
+
+        Layout[name].X = x
+        Layout[name].Y = y
+        activeDrag.Object.Position = UDim2.fromScale(x, y)
+    end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+    if not activeDrag then
+        return
+    end
+
+    if input == activeDrag.Input
+        or input.UserInputType == Enum.UserInputType.MouseButton1 then
+        activeDrag = nil
+    end
+end)
+
+-- Editor actions.
+section("EDITOR")
+
+local row1 = makeRow()
+smallButton(row1, "UNDO", function()
+    if undo() then
+        applyLayout()
+        PreviewTitle.Text = "UNDO APPLIED"
+    else
+        PreviewTitle.Text = "NOTHING TO UNDO"
+    end
+end)
+
+smallButton(row1, "REDO", function()
+    if redo() then
+        applyLayout()
+        PreviewTitle.Text = "REDO APPLIED"
+    else
+        PreviewTitle.Text = "NOTHING TO REDO"
+    end
+end)
+
+local row2 = makeRow()
+smallButton(row2, "SELECT JUMP", function()
+    State.Selected = "Jump"
+    PreviewTitle.Text = "SELECTED: JUMP"
+end)
 smallButton(row2, "SELECT MOVE", function()
     State.Selected = "Joystick"
+    PreviewTitle.Text = "SELECTED: MOVE"
 end)
 
 local row3 = makeRow()
-
 smallButton(row3, "SIZE -", function()
-    SaveHistory()
-
+    saveHistory()
     local data = Layout[State.Selected]
     data.Size = math.clamp(data.Size - 8, 35, 150)
-
-    ApplyLayout()
+    applyLayout()
 end)
-
 smallButton(row3, "SIZE +", function()
-    SaveHistory()
-
+    saveHistory()
     local data = Layout[State.Selected]
     data.Size = math.clamp(data.Size + 8, 35, 150)
-
-    ApplyLayout()
+    applyLayout()
 end)
 
--- =========================================
--- PRESETS
--- =========================================
+-- Presets.
+section("PRESET PROFILES")
 
-Section("PRESET PROFILES")
-
-local function SetPreset(jumpX, jumpY, jumpSize,
-    moveX, moveY, moveSize)
-
-    SaveHistory()
-
-    Layout.Jump = {
-        X = jumpX,
-        Y = jumpY,
-        Size = jumpSize,
-    }
-
-    Layout.Joystick = {
-        X = moveX,
-        Y = moveY,
-        Size = moveSize,
-    }
-
-    ApplyLayout()
+local function setPreset(jumpX, jumpY, jumpSize, moveX, moveY, moveSize)
+    saveHistory()
+    Layout.Jump = { X = jumpX, Y = jumpY, Size = jumpSize }
+    Layout.Joystick = { X = moveX, Y = moveY, Size = moveSize }
+    applyLayout()
+    PreviewTitle.Text = "PRESET APPLIED"
 end
 
-local presets = makeRow()
-
-smallButton(presets, "DEFAULT", function()
-    SetPreset(0.83, 0.72, 68, 0.20, 0.72, 92)
+local presetRow1 = makeRow()
+smallButton(presetRow1, "DEFAULT", function()
+    setPreset(0.83, 0.72, 68, 0.20, 0.72, 92)
+end)
+smallButton(presetRow1, "COMPACT", function()
+    setPreset(0.85, 0.76, 52, 0.18, 0.76, 70)
 end)
 
-smallButton(presets, "COMPACT", function()
-    SetPreset(0.85, 0.76, 52, 0.18, 0.76, 70)
+local presetRow2 = makeRow()
+smallButton(presetRow2, "LARGE", function()
+    setPreset(0.80, 0.70, 90, 0.22, 0.70, 120)
 end)
 
-local presets2 = makeRow()
+-- Save/load support is optional and safely reports when the runtime does
+-- not provide file APIs.
+section("CONFIGURATION")
 
-smallButton(presets2, "LARGE", function()
-    SetPreset(0.80, 0.70, 90, 0.22, 0.70, 120)
-end)
-
--- =========================================
--- SAVE / LOAD
--- =========================================
-
-Section("CONFIGURATION")
-
-local function SaveConfig()
-    local data = {
-        Layout = Layout,
-        Version = "1.0",
-    }
-
-    local encoded = HttpService:JSONEncode(data)
-
-    if typeof(writefile) == "function" then
-        local ok = pcall(function()
-            writefile(CONFIG_FILE, encoded)
-        end)
-
-        return ok
+local function saveConfig()
+    if type(writefile) ~= "function" then
+        return false, "FILE API UNAVAILABLE"
     end
 
-    return false
+    local ok = pcall(function()
+        local encoded = HttpService:JSONEncode({
+            Layout = Layout,
+            Version = "1.1",
+        })
+        writefile(CONFIG_FILE, encoded)
+    end)
+
+    return ok, ok and "CONFIGURATION SAVED" or "SAVE FAILED"
 end
 
-local function LoadConfig()
-    if typeof(readfile) ~= "function" then
-        return false
+local function loadConfig()
+    if type(readfile) ~= "function" or type(isfile) ~= "function" then
+        return false, "FILE API UNAVAILABLE"
     end
 
-    local ok, result = pcall(function()
+    local existsOk, exists = pcall(isfile, CONFIG_FILE)
+    if not existsOk or not exists then
+        return false, "NO SAVED CONFIGURATION"
+    end
+
+    local ok, data = pcall(function()
         return HttpService:JSONDecode(readfile(CONFIG_FILE))
     end)
 
-    if not ok or type(result) ~= "table"
-    or type(result.Layout) ~= "table" then
-        return false
+    if not ok or type(data) ~= "table" or type(data.Layout) ~= "table" then
+        return false, "INVALID CONFIGURATION"
     end
 
-    local jump = result.Layout.Jump
-    local joystick = result.Layout.Joystick
+    local jump = data.Layout.Jump
+    local joystick = data.Layout.Joystick
 
-    if type(jump) ~= "table"
-    or type(joystick) ~= "table" then
-        return false
-    end
-
-    local function valid(d)
-        return type(d.X) == "number"
-            and type(d.Y) == "number"
-            and type(d.Size) == "number"
-            and d.X >= 0 and d.X <= 1
-            and d.Y >= 0 and d.Y <= 1
-            and d.Size >= 35 and d.Size <= 150
+    local function valid(item)
+        return type(item) == "table"
+            and type(item.X) == "number"
+            and type(item.Y) == "number"
+            and type(item.Size) == "number"
+            and item.X >= 0 and item.X <= 1
+            and item.Y >= 0 and item.Y <= 1
+            and item.Size >= 35 and item.Size <= 150
     end
 
     if not valid(jump) or not valid(joystick) then
-        return false
+        return false, "INVALID CONFIGURATION"
     end
 
     Layout = {
-        Jump = table.clone(jump),
-        Joystick = table.clone(joystick),
+        Jump = { X = jump.X, Y = jump.Y, Size = jump.Size },
+        Joystick = { X = joystick.X, Y = joystick.Y, Size = joystick.Size },
     }
-
-    ApplyLayout()
-
-    return true
+    applyLayout()
+    return true, "CONFIGURATION LOADED"
 end
 
 local saveRow = makeRow()
-
 smallButton(saveRow, "SAVE", function()
-    local ok = SaveConfig()
-
-    PreviewTitle.Text = ok
-        and "CONFIGURATION SAVED"
-        or "SAVE API NOT AVAILABLE"
+    local _, message = saveConfig()
+    PreviewTitle.Text = message
 end)
-
 smallButton(saveRow, "LOAD", function()
-    local ok = LoadConfig()
-
-    PreviewTitle.Text = ok
-        and "CONFIGURATION LOADED"
-        or "NO VALID CONFIGURATION"
+    local _, message = loadConfig()
+    PreviewTitle.Text = message
 end)
 
--- =========================================
--- SETTINGS
--- =========================================
+-- Settings with stable button references (no child-order assumptions).
+section("SETTINGS")
 
-Section("SETTINGS")
+local settingsRow1 = makeRow()
+local editButton
+local lockButton
 
-local settings = makeRow()
-
-smallButton(settings, "EDIT: ON", function()
+editButton = smallButton(settingsRow1, "EDIT: ON", function()
     State.Edit = not State.Edit
-
-    settings:FindFirstChildOfClass("TextButton").Text =
-        State.Edit and "EDIT: ON" or "EDIT: OFF"
+    editButton.Text = State.Edit and "EDIT: ON" or "EDIT: OFF"
+    PreviewTitle.Text = State.Edit and "EDITING ENABLED" or "EDITING DISABLED"
 end)
 
-smallButton(settings, "LOCK: OFF", function()
+lockButton = smallButton(settingsRow1, "LOCK: OFF", function()
     State.Locked = not State.Locked
-
-    settings:GetChildren()[2].Text =
-        State.Locked and "LOCK: ON" or "LOCK: OFF"
+    lockButton.Text = State.Locked and "LOCK: ON" or "LOCK: OFF"
+    PreviewTitle.Text = State.Locked and "POSITIONS LOCKED" or "POSITIONS UNLOCKED"
 end)
 
-local settings2 = makeRow()
+local settingsRow2 = makeRow()
+local snowButton
+local previewButton
 
-smallButton(settings2, "SNOW: ON", function()
+snowButton = smallButton(settingsRow2, "SNOW: ON", function()
     State.Snow = not State.Snow
+    snowButton.Text = State.Snow and "SNOW: ON" or "SNOW: OFF"
 end)
 
-smallButton(settings2, "PREVIEW: ON", function()
+previewButton = smallButton(settingsRow2, "PREVIEW: ON", function()
     State.Preview = not State.Preview
-
     Jump.Visible = State.Preview
     Joystick.Visible = State.Preview
+    previewButton.Text = State.Preview and "PREVIEW: ON" or "PREVIEW: OFF"
 end)
 
-local settings3 = makeRow()
+local settingsRow3 = makeRow()
+local performanceButton
 
-smallButton(settings3, "PERFORMANCE", function()
+performanceButton = smallButton(settingsRow3, "PERFORMANCE: OFF", function()
     State.Performance = not State.Performance
-    State.Snow = not State.Performance
+    if State.Performance then
+        State.Snow = false
+    end
+    snowButton.Text = State.Snow and "SNOW: ON" or "SNOW: OFF"
+    performanceButton.Text = State.Performance and "PERFORMANCE: ON" or "PERFORMANCE: OFF"
 end)
 
-smallButton(settings3, "RESET SELECTED", function()
-    SaveHistory()
-
-    Layout[State.Selected] =
-        table.clone(Default[State.Selected])
-
-    ApplyLayout()
+smallButton(settingsRow3, "RESET SELECTED", function()
+    saveHistory()
+    Layout[State.Selected] = table.clone(Default[State.Selected])
+    applyLayout()
+    PreviewTitle.Text = "SELECTED CONTROL RESET"
 end)
 
 local resetRow = makeRow()
-
 smallButton(resetRow, "RESET ALL", function()
-    SaveHistory()
-
+    saveHistory()
     Layout = {
         Jump = table.clone(Default.Jump),
         Joystick = table.clone(Default.Joystick),
     }
-
-    ApplyLayout()
+    applyLayout()
+    PreviewTitle.Text = "ALL CONTROLS RESET"
 end)
 
--- =========================================
--- SNOW EFFECT
--- =========================================
-
-local SnowLayer = Create("Frame", {
-    Name = "SnowLayer",
-    BackgroundTransparency = 1,
-    Size = UDim2.fromScale(1, 1),
-    ZIndex = 20,
-    ClipsDescendants = true,
-}, Screen)
-
-local snowRunning = true
+-- Snow effect: low particle count, behind the main panel, no input blocking.
 local snowCount = 0
+local snowAlive = true
 
 task.spawn(function()
-    while snowRunning and Screen.Parent do
-        if State.Snow and not State.Performance then
-            local limit = State.Performance and 0 or 14
+    while snowAlive and Screen.Parent do
+        if State.Snow and not State.Performance and snowCount < 12 then
+            snowCount += 1
 
-            if snowCount < limit then
-                snowCount += 1
+            local flakeSize = math.random(2, 5)
+            local flake = create("Frame", {
+                BackgroundColor3 = Theme.White,
+                BackgroundTransparency = 0.25,
+                BorderSizePixel = 0,
+                Position = UDim2.new(math.random(0, 100) / 100, 0, -0.03, 0),
+                Size = UDim2.fromOffset(flakeSize, flakeSize),
+                ZIndex = 2,
+            }, SnowLayer)
+            addCorner(flake, 10)
 
-                local size = math.random(2, 5) / 2
-
-                local flake = Create("Frame", {
-                    BackgroundColor3 = Theme.White,
-                    BackgroundTransparency = 0.25,
-                    BorderSizePixel = 0,
+            local duration = math.random(6, 10)
+            local drift = math.random(-6, 6) / 100
+            local tween = TweenService:Create(
+                flake,
+                TweenInfo.new(duration, Enum.EasingStyle.Linear),
+                {
                     Position = UDim2.new(
-                        math.random(0, 100) / 100, 0,
-                        -0.03, 0
+                        math.clamp(flake.Position.X.Scale + drift, 0, 1),
+                        0, 1.05, 0
                     ),
-                    Size = UDim2.fromOffset(size, size),
-                    ZIndex = 20,
-                }, SnowLayer)
+                    BackgroundTransparency = 1,
+                }
+            )
 
-                Corner(flake, 10)
-
-                local duration = math.random(5, 9)
-
-                local tween = TweenService:Create(
-                    flake,
-                    TweenInfo.new(
-                        duration,
-                        Enum.EasingStyle.Linear
-                    ),
-                    {
-                        Position = UDim2.new(
-                            flake.Position.X.Scale
-                                + math.random(-8, 8) / 100,
-                            0, 1.05, 0
-                        ),
-                        BackgroundTransparency = 1,
-                    }
-                )
-
-                tween:Play()
-
-                tween.Completed:Connect(function()
+            tween:Play()
+            tween.Completed:Connect(function()
+                if flake.Parent then
                     flake:Destroy()
-                    snowCount = math.max(0, snowCount - 1)
-                end)
-            end
+                end
+                snowCount = math.max(0, snowCount - 1)
+            end)
         end
 
-        task.wait(State.Performance and 1 or 0.35)
+        task.wait(State.Performance and 1 or 0.45)
     end
 end)
 
--- =========================================
--- MINIMIZE
--- =========================================
-
-local mini = false
-
+-- Minimize and restore.
+local minimized = false
 Minimize.Activated:Connect(function()
-    mini = not mini
-
-    Content.Visible = not mini
-
-    Main.Size = mini
+    minimized = not minimized
+    Content.Visible = not minimized
+    Main.Size = minimized
         and UDim2.fromOffset(windowWidth, 55)
         or UDim2.fromOffset(windowWidth, windowHeight)
-
-    Minimize.Text = mini and "+" or "—"
+    Minimize.Text = minimized and "+" or "—"
 end)
 
--- =========================================
--- INITIALIZE
--- =========================================
+-- Cleanup state when the GUI is destroyed.
+Screen.Destroying:Connect(function()
+    snowAlive = false
+    activeDrag = nil
+end)
 
-LoadConfig()
-
-print("SettingHub v1.0 loaded successfully.")
-print("Snow White Edition")
-print("UI Preview only - CoreGui controls unchanged.")
+print("SettingHub v1.1 loaded. Visual preview only; Roblox controls are unchanged.")
